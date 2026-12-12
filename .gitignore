@@ -1,0 +1,22 @@
+# Experimental data and local processing
+/Raw_Data/
+/Processing/
+/Final_Results/
+/Documents/
+/Python/
+/post_proccesing/
+
+# macOS metadata
+.DS_Store
+._*
+
+# Local environments and caches
+.venv/
+venv/
+__pycache__/
+.ipynb_checkpoints/
+
+# Other local files
+/._README.md
+/._lda_functions.py
+/._prints
