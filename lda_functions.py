@@ -30,29 +30,16 @@ def read_lda_file(file_path):
 
 
 def load_lda_data(processing_dir):
-    """
-    Load processed LDA measurements from BL, BLMR, and BLR.
+    """Load BLMR, BLR and the selected Without Hill reference."""
 
-    Returns
-    -------
-    lda_data : pandas.DataFrame
-        Combined measurements with experiment metadata.
-    load_errors : list
-        Files that could not be loaded.
-    """
     processing_dir = Path(processing_dir)
-    dataframes = []
-    load_errors = []
+    dataframes, load_errors = [], []
 
-    # BLMR and BLR: weighted_data files
+    # BLMR and BLR: all weighted AVEPY files
     for condition in ["BLMR", "BLR"]:
         folder = processing_dir / condition
-
-        files = sorted(
-            f for f in folder.rglob("*.txt")
-            if "weighted_data" in f.parts
-            and f.name.lower().startswith("avepy")
-        )
+        files = sorted(f for f in folder.rglob("*.txt")
+                       if "weighted_data" in f.parts and f.name.lower().startswith("avepy"))
 
         for file in files:
             try:
@@ -61,56 +48,41 @@ def load_lda_data(processing_dir):
 
                 df["boundary_layer"] = condition
                 df["experiment"] = condition
-
-                df["profile_type"] = next(
-                    (p for p in parts if p in ["x_profile", "z_profile"]),
-                    "unknown"
-                )
-
-                df["profile_geometry"] = next(
-                    (p for p in parts
-                     if p in ["constant_height", "follows_topography"]),
-                    "unknown"
-                )
-
+                df["profile_type"] = next((p for p in parts if p in ["x_profile", "z_profile"]), "unknown")
+                df["profile_geometry"] = next((p for p in parts if p in ["constant_height", "follows_topography"]), "unknown")
                 df["source_file"] = file.name
+
                 dataframes.append(df)
 
             except Exception as e:
                 load_errors.append((str(file), str(e)))
 
-    # BL: primary ReSulTs files only
-    bl_folder = processing_dir / "BL"
+    # Without Hill: selected BL reference profile
+    baseline_name = "BL-Sp1-Fn-ElR-ChMR"
+    baseline_file = (processing_dir / "BL" / f"{baseline_name}_ReSulTs" /
+                     "ReSulTs" / "avepy-Sp1-Fn-ElR-ChMR-X200Y0-40Hz-LDA.txt")
 
-    bl_files = sorted(
-        f for f in bl_folder.rglob("*.txt")
-        if f.name.lower().startswith("avepy")
-        and f.parent.name == "ReSulTs"
-        and f.name.lower().endswith("-lda.txt")
-    )
-
-    for file in bl_files:
+    if baseline_file.is_file():
         try:
-            df = read_lda_file(file)
+            df = read_lda_file(baseline_file)
 
-            df["boundary_layer"] = "BL"
-            df["experiment"] = file.parent.parent.name
+            df["boundary_layer"] = "Without Hill"
+            df["experiment"] = baseline_name
             df["profile_type"] = "z_profile"
-            df["profile_geometry"] = "unknown"
-            df["source_file"] = file.name
+            df["profile_geometry"] = "without_hill"
+            df["source_file"] = baseline_file.name
 
             dataframes.append(df)
 
         except Exception as e:
-            load_errors.append((str(file), str(e)))
+            load_errors.append((str(baseline_file), str(e)))
+    else:
+        load_errors.append((str(baseline_file), "Reference file not found"))
 
     if not dataframes:
         raise ValueError("No processed LDA files were loaded.")
 
-    lda_data = pd.concat(dataframes, ignore_index=True)
-
-    return lda_data, load_errors
-
+    return pd.concat(dataframes, ignore_index=True), load_errors
 
 # ============================================================
 # Hill Geometry & Data Preparation
@@ -189,7 +161,7 @@ def add_hill_background(ax, H=100, L=500, alpha=0.12):
 
 
 
-def plot_x_profiles(data, quantity, ylabel, title, conditions=("BL", "BLMR", "BLR"),
+def plot_x_profiles(data, quantity, ylabel, title, conditions=("BLMR", "BLR"),
                     geometry="constant_height", H=100, L=500, U_ref=8.2):
     """Plot X profiles by measurement height, with independent side-by-side figures."""
     import io
@@ -263,30 +235,32 @@ def plot_x_profiles(data, quantity, ylabel, title, conditions=("BL", "BLMR", "BL
     html = "".join(f'<img src="data:image/png;base64,{img}" style="width:49%;height:auto;">' for img in images)
     display(HTML(f'<div style="display:flex;gap:1%;align-items:flex-start;">{html}</div>'))
 
-
-
 # ============================================================
 # Z-Profile Visualization
 # ============================================================
 
- 
-def plot_z_profiles(data, quantity, xlabel, title, conditions=("BL", "BLMR", "BLR"), U_ref=8.2):
-    """Plot independent Z-profile figures side by side."""
-    import io
-    import base64
+def plot_z_profiles(data, quantity, xlabel, title, conditions=("BLMR", "BLR"), U_ref=8.2):
+    """Plot Z profiles side by side, including the Without Hill reference."""
+
+    import io, base64
     from IPython.display import HTML, display
 
-    selected = {}
-    for condition in conditions:
-        df = data[(data["boundary_layer"] == condition) & (data["profile_type"] == "z_profile")]
-        if not df.empty:
-            selected[condition] = df
+    selected = {c: data[(data["boundary_layer"] == c) & (data["profile_type"] == "z_profile")].copy()
+                for c in conditions}
+    selected = {c: df for c, df in selected.items() if not df.empty}
+
+    baseline = data[(data["boundary_layer"] == "Without Hill") & (data["profile_type"] == "z_profile")]
 
     if not selected:
         print("No matching Z profiles found.")
         return
 
-    # Shared axis limits
+    if not baseline.empty:
+        target = "BLR" if "BLR" in selected else "BLMR"
+        selected[target] = pd.concat([selected[target], baseline], ignore_index=True)
+    else:
+        print("Warning: Without Hill reference profile not found.")
+
     values = pd.concat([df[quantity] for df in selected.values()])
     z_values = pd.concat([df["z_norm"] for df in selected.values()])
     xmin, xmax = values.min(), values.max()
@@ -302,40 +276,36 @@ def plot_z_profiles(data, quantity, xlabel, title, conditions=("BL", "BLMR", "BL
     for condition, df in selected.items():
         fig, ax = plt.subplots(figsize=(7, 6))
 
-        if condition == "BL":
-            groups = sorted(df.groupby("experiment"), key=lambda p: p[0])
-        else:
-            groups = sorted(df.groupby("source_file"), key=lambda p: p[1]["x_norm"].mean())
+        groups = sorted(df.groupby("source_file"), key=lambda p: p[1]["x_norm"].mean())
 
         for i, (name, profile) in enumerate(groups):
             profile = profile.sort_values("z_norm")
-            label = name.replace("BL-", "").replace("_ReSulTs", "") if condition == "BL" else fr"$x/(2L) \approx {profile['x_norm'].mean():.2f}$"
-            ax.plot(profile[quantity], profile["z_norm"], marker="o", markersize=2.5,
-                    linewidth=1.4, color=f"C{i % 10}", label=label)
+            is_baseline = (profile["profile_geometry"] == "without_hill").any()
+
+            label = "Without Hill" if is_baseline else fr"$x/(2L) \approx {profile['x_norm'].mean():.2f}$"
+            ax.plot(profile[quantity], profile["z_norm"], marker="o", markersize=3,
+                    linewidth=2 if is_baseline else 1.4,
+                    color="black" if is_baseline else f"C{i % 10}",
+                    linestyle="--" if is_baseline else "-", label=label)
 
         if quantity == "Ave U [m/s]":
-            ax.axvline(U_ref, color="black", linestyle="--", label=fr"$U_{{ref}}={U_ref}$ m/s")
+            ax.axvline(U_ref, color="black", linestyle=":", label=fr"$U_{{ref}}={U_ref}$ m/s")
         elif quantity in ["Ave W [m/s]", "uw"]:
-            ax.axvline(0, color="black", linestyle="--", label="Zero")
+            ax.axvline(0, color="black", linestyle=":", label="Zero")
 
         ax.set(xlabel=xlabel, ylabel=r"$z/H$", title=f"{condition} – {title}")
         ax.set_xlim(xmin - margin, xmax + margin)
         ax.set_ylim(0, z_values.max() * 1.05)
         ax.grid(alpha=0.3)
-        ax.legend(title="Experiment" if condition == "BL" else "Streamwise position",
-                  fontsize=8, bbox_to_anchor=(1.02, 1), loc="upper left")
-
+        ax.legend(title="Streamwise position", fontsize=8, bbox_to_anchor=(1.02, 1), loc="upper left")
         fig.tight_layout()
 
-        # Convert independent figures to side-by-side notebook images
         buffer = io.BytesIO()
         fig.savefig(buffer, format="png", dpi=150, bbox_inches="tight")
-        img = base64.b64encode(buffer.getvalue()).decode("ascii")
-        images.append(f'<img src="data:image/png;base64,{img}" style="width:49%;height:auto;">')
+        images.append(f'<img src="data:image/png;base64,{base64.b64encode(buffer.getvalue()).decode()}" style="width:49%;height:auto;">')
         plt.close(fig)
 
     display(HTML('<div style="display:flex;gap:1%;align-items:flex-start;">' + "".join(images) + '</div>'))
-
 
 def plot_z_spatial(data, quantity, label, title, condition="BLMR", H=100, L=500):
     """Plot measured velocity statistics at their spatial locations."""
@@ -435,37 +405,72 @@ def interpolate_velocity_field(data, condition="BLMR", H=100, L=500, nx=200, nz=
 # Mean Flow Streamlines
 # ============================================================
 
-def plot_streamlines(X, Z, U, W, H=100, L=500, density=1.2):
-    """Plot mean-flow streamlines in physical X-Z coordinates."""
 
-    fig, ax = plt.subplots(figsize=(12, 5))
-    speed = np.ma.sqrt(U**2 + W**2)
+def plot_measurement_locations(data, condition="BLMR", H=100, L=500):
+    """Plot measurement locations by profile type and geometry."""
 
-    lines = ax.streamplot(X[0, :], Z[:, 0], U, W, color=speed,
-                          cmap="viridis", density=density, linewidth=1.2, arrowsize=1)
+    df = data[data["boundary_layer"] == condition].copy()
 
-    x_hill = np.linspace(0, 4*L, 500)
+    if df.empty:
+        print(f"No measurement locations found for {condition}.")
+        return
+
+    groups = [
+        ("X-profile: Constant Height",
+         (df["profile_type"] == "x_profile") &
+         (df["profile_geometry"] == "constant_height"), "C0"),
+
+        ("X-profile: Follows Topography",
+         (df["profile_type"] == "x_profile") &
+         (df["profile_geometry"] == "follows_topography"), "C1"),
+
+        ("Z-profile",
+         df["profile_type"] == "z_profile", "C3")
+    ]
+
+    fig, ax = plt.subplots(figsize=(11, 6))
+
+    # Hill geometry
+    x_hill = np.linspace(0, 4 * L, 500)
     z_hill = hill_height(x_hill, H, L)
-    ax.fill_between(x_hill, 0, z_hill, color="lightgray", zorder=3)
-    ax.plot(x_hill, z_hill, color="gray", linewidth=1.5, zorder=4)
 
-    ax.set_xlabel(r"$x/(2L)$")
-    ax.set_ylabel(r"$z/H$")
-    ax.set_title("BLMR – Mean Flow Streamlines")
+    ax.fill_between(
+        x_hill / (2 * L), 0, z_hill / H,
+        color="lightgray", zorder=1
+    )
+    ax.plot(
+        x_hill / (2 * L), z_hill / H,
+        color="gray", linewidth=1.5, zorder=2
+    )
 
-    ax.set_xlim(-600, 2150)
-    ax.set_ylim(0, 620)
+    # Measurement groups
+    for label, mask, color in groups:
+        points = df.loc[mask, ["XX [mm]", "ZZ+ZLDA [mm]"]].drop_duplicates()
 
-    xticks = np.arange(-500, 2001, 250)
-    zticks = np.arange(0, 601, 100)
-    ax.set_xticks(xticks, [f"{x/(2*L):g}" for x in xticks])
-    ax.set_yticks(zticks, [f"{z/H:g}" for z in zticks])
-    ax.grid(alpha=0.2)
+        if points.empty:
+            continue
 
-    fig.colorbar(lines.lines, ax=ax, label=r"$|\overline{\mathbf{U}}_{2C}|$ [m/s]")
+        ax.scatter(
+            points["XX [mm]"] / (2 * L),
+            points["ZZ+ZLDA [mm]"] / H,
+            s=18, color=color, alpha=0.8,
+            label=f"{label} ({len(points)} points)",
+            zorder=3
+        )
+
+    ax.set(
+        xlabel=r"$x/(2L)$",
+        ylabel=r"$z/H$",
+        title=f"{condition} – LDA Measurement Locations"
+    )
+
+    ax.set_xlim(-0.65, 2.15)
+    ax.set_ylim(0, max(4.5, df["z_norm"].max() * 1.05))
+    ax.grid(alpha=0.25)
+    ax.legend()
+
     plt.tight_layout()
     plt.show()
-
 
 # ============================================================
 # Mean Flow Vorticity
